@@ -100,7 +100,10 @@ func (d *Database) WriteCheckpoint(ctx context.Context, size uint64, checkpoint 
 		return fmt.Errorf("Encode(): %v", err)
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO checkpoints (size, data, compactRange) VALUES (?, ?, ?)", size, checkpoint, srs.Bytes()); err != nil {
-		klog.Errorf("tx.ExecContext(): %v", err)
+		if err := tx.Rollback(); err != nil {
+			klog.Errorf("tx.Rollback(): %v", err)
+		}
+		return fmt.Errorf("failed to insert checkpoint: %w", err)
 	}
 	return tx.Commit()
 }
@@ -132,7 +135,10 @@ func (d *Database) WriteLeaves(ctx context.Context, start uint64, leaves [][]byt
 	for li, l := range leaves {
 		lidx := uint64(li) + start
 		if _, err := tx.Exec("INSERT INTO leaves (id, data) VALUES (?, ?)", lidx, l); err != nil {
-			klog.Errorf("tx.Exec(): %v", err)
+			if err := tx.Rollback(); err != nil {
+				klog.Errorf("tx.Rollback(): %v", err)
+			}
+			return fmt.Errorf("failed to insert leaf at index %d: %w", lidx, err)
 		}
 	}
 	return tx.Commit()

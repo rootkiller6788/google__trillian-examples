@@ -280,6 +280,42 @@ func TestCheckpoints(t *testing.T) {
 	}
 }
 
+// TestWriteLeavesRollsBackOnFailure verifies that WriteLeaves is atomic: when
+// any leaf in the batch cannot be inserted (here a primary key conflict), the
+// whole batch must be rejected and no partial write may remain in the DB.
+func TestWriteLeavesRollsBackOnFailure(t *testing.T) {
+	ctx := context.Background()
+
+	db, close, err := NewInMemoryDatabase()
+	if err != nil {
+		t.Fatal("failed to init DB", err)
+	}
+	defer close()
+
+	if err := db.WriteLeaves(ctx, 0, [][]byte{[]byte("a"), []byte("b")}); err != nil {
+		t.Fatal("failed to write leaves", err)
+	}
+	// Leaf index 1 conflicts with an existing row, while index 2 is new. A
+	// correctly atomic WriteLeaves must fail the whole batch, leaving index 2
+	// unwritten.
+	if err := db.WriteLeaves(ctx, 1, [][]byte{[]byte("x"), []byte("y")}); err == nil {
+		t.Fatal("expected error when writing conflicting leaf indices, got nil")
+	}
+
+	results := make(chan StreamResult, 1)
+	go db.StreamLeaves(ctx, 0, 3, results)
+	got := make([][]byte, 0)
+	for result := range results {
+		if result.Err != nil {
+			t.Fatalf("unexpected error streaming leaves: %v", result.Err)
+		}
+		got = append(got, result.Leaf)
+	}
+	if diff := cmp.Diff(got, [][]byte{[]byte("a"), []byte("b")}); len(diff) > 0 {
+		t.Errorf("DB contents differ after failed write: %v", diff)
+	}
+}
+
 func NewInMemoryDatabase() (*Database, func(), error) {
 	sqlitedb, err := sql.Open("sqlite3", ":memory:")
 	if err != nil {
